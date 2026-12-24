@@ -186,9 +186,15 @@ With `permission_sync=false`, only `default_permissions` and the **Permissions**
 
 **Clear the Permissions field of the crawl config.** The admin UI pre-fills it with
 `{role}guest`, which every user, including anonymous searchers, holds. Left in place, it is merged
-into every document's roles and makes all Backlog content searchable by everyone. With
-`permission_sync=true`, the data store logs a WARN per project when a guest role ends up among its
-roles.
+into every document's roles and makes all Backlog content searchable by everyone.
+
+With `permission_sync=true`, the data store logs one WARN per crawl when a guest role comes from
+the **Permissions** field or `default_permissions`, and one when the scripts have no `role` entry.
+The entry to use is:
+
+```
+role=backlog.roles
+```
 
 Things to know before relying on the member roles:
 
