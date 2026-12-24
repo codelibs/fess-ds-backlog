@@ -242,6 +242,9 @@ public class BacklogDataStore extends AbstractDataStore {
                     getBooleanParam(paramMap, INCLUDE_DOCUMENTS_PARAM, true), getBooleanParam(paramMap, INCLUDE_ATTACHMENTS_PARAM, true),
                     getBooleanParam(paramMap, INCLUDE_SHARED_FILES_PARAM, true), getBooleanParam(paramMap, PERMISSION_SYNC_PARAM, true),
                     getMaxFileSize(paramMap), getBooleanParam(paramMap, IGNORE_ERROR_PARAM, true));
+            if (crawl.permissionSync()) {
+                warnIfRolesNotEffective(paramMap, scriptMap, defaultDataMap);
+            }
             final Set<String> projectKeys = getProjectKeys(paramMap);
             final Set<String> seenKeys = new HashSet<>();
             // A failure to list projects propagates: there is nothing smaller to skip.
@@ -261,6 +264,28 @@ public class BacklogDataStore extends AbstractDataStore {
             }
         } catch (final CrawlStoppedException e) {
             logger.info("The Backlog crawl was stopped before it finished.");
+        }
+    }
+
+    /**
+     * Warns, once per crawl, about settings that keep the member roles from restricting search
+     * results: a guest role among the additional permissions, or no script applying the roles.
+     */
+    private void warnIfRolesNotEffective(final DataStoreParams paramMap, final Map<String, String> scriptMap,
+            final Map<String, Object> defaultDataMap) {
+        // Member identifiers never map to a guest role (see buildRoles), so these are the only sources.
+        final List<String> guestRoles = new ArrayList<>();
+        mergeAdditionalRoles(paramMap, defaultDataMap, guestRoles);
+        guestRoles.retainAll(ComponentUtil.getFessConfig().getSearchGuestRoleList());
+        if (!guestRoles.isEmpty()) {
+            logger.warn("permission_sync is enabled, but the documents get the guest role(s) {}, so they are searchable by anyone, "
+                    + "anonymous users included. Remove {role}guest from the Permissions of the crawl config (and from "
+                    + "default_permissions) to restrict them to project members.", new LinkedHashSet<>(guestRoles));
+        }
+        final String roleField = ComponentUtil.getFessConfig().getIndexFieldRole();
+        if (!scriptMap.containsKey(roleField)) {
+            logger.warn("permission_sync is enabled, but the scripts of this crawl config have no '{}' entry, so the project member "
+                    + "roles are never applied to documents. Add {}=backlog.roles to the scripts.", roleField, roleField);
         }
     }
 
@@ -297,14 +322,6 @@ public class BacklogDataStore extends AbstractDataStore {
             logger.warn(
                     "Backlog project {} has no roles (permission_sync is off and neither default_permissions nor the DataConfig permissions are set); its documents will be unsearchable by anyone.",
                     key);
-        } else if (crawl.permissionSync()) {
-            final List<String> publicRoles = new ArrayList<>(roles);
-            publicRoles.retainAll(ComponentUtil.getFessConfig().getSearchGuestRoleList());
-            if (!publicRoles.isEmpty()) {
-                logger.warn(
-                        "Backlog project {} gives its documents the guest role(s) {}, so they are searchable by anyone, anonymous users included, despite permission_sync. Clear the Permissions field of the crawl config (and default_permissions) to restrict them to project members.",
-                        key, publicRoles);
-            }
         }
         logger.info("Crawling Backlog project {}.", key);
         if (crawl.includeIssues()) {

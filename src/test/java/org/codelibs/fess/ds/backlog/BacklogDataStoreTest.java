@@ -596,7 +596,7 @@ public class BacklogDataStoreTest extends BacklogDataStoreTestBase {
     }
 
     @Test
-    public void test_guestRoleInDataConfig_warnsOncePerProject_butStillIndexes() {
+    public void test_guestRoleInDataConfig_warnsOncePerCrawl_butStillIndexes() {
         server.enqueue("projects", BacklogApiMockServer
                 .json("[" + projectJson(1, "PROJ", false, false, false) + "," + projectJson(2, "OPEN", false, false, false) + "]"));
         server.enqueue("projects/PROJ/users", BacklogApiMockServer.json("[" + userJson(1, "alice", null) + "]"));
@@ -613,10 +613,9 @@ public class BacklogDataStoreTest extends BacklogDataStoreTestBase {
 
             assertTrue("the documents are still indexed", docs.size() > 0);
             assertTrue(docs.get(0).get("roles").toString(), ((List<?>) docs.get(0).get("roles")).contains(guestRole));
-            for (final String key : new String[] { "PROJ", "OPEN" }) {
-                assertEquals(key, 1L,
-                        log.messagesAt(Level.WARN).stream().filter(m -> m.contains(key) && m.contains("searchable by anyone")).count());
-            }
+            final List<String> warnings = log.messagesAt(Level.WARN).stream().filter(m -> m.contains("searchable by anyone")).toList();
+            assertEquals("once per crawl, not once per project", 1, warnings.size());
+            assertTrue(warnings.get(0), warnings.get(0).contains("Remove {role}guest"));
         } finally {
             log.detach();
         }
@@ -651,6 +650,47 @@ public class BacklogDataStoreTest extends BacklogDataStoreTestBase {
 
             assertEquals(1L, log.messagesAt(Level.WARN).stream().filter(m -> m.contains("PROJ") && m.contains("unsearchable")).count());
             assertEquals(1L, log.messagesAt(Level.WARN).stream().filter(m -> m.contains("OPEN") && m.contains("unsearchable")).count());
+        } finally {
+            log.detach();
+        }
+    }
+
+    @Test
+    public void test_noRoleScript_warnsOncePerCrawl() {
+        server.enqueue("projects", BacklogApiMockServer
+                .json("[" + projectJson(1, "PROJ", false, false, false) + "," + projectJson(2, "OPEN", false, false, false) + "]"));
+        server.enqueue("projects/PROJ/users", BacklogApiMockServer.json("[" + userJson(1, "alice", null) + "]"));
+        server.enqueue("projects/OPEN/users", BacklogApiMockServer.json("[" + userJson(1, "alice", null) + "]"));
+        server.enqueue("issues", BacklogApiMockServer.json("[" + issueJson(1, "[]") + "]"));
+
+        assertEquals(1L, roleScriptWarnings(newParamMap(), Map.of("title", "backlog.title")));
+    }
+
+    @Test
+    public void test_roleScript_noRoleScriptWarning() {
+        enqueueProject(false, false, false);
+        server.enqueue("issues", BacklogApiMockServer.json("[" + issueJson(1, "[]") + "]"));
+
+        assertEquals(0L, roleScriptWarnings(newParamMap(), Map.of("role", "backlog.roles")));
+    }
+
+    @Test
+    public void test_permissionSyncFalse_noRoleScriptWarning() {
+        server.enqueue("projects", BacklogApiMockServer.json("[" + projectJson(1, "PROJ", false, false, false) + "]"));
+        server.enqueue("issues", BacklogApiMockServer.json("[" + issueJson(1, "[]") + "]"));
+        final DataStoreParams paramMap = newParamMap();
+        paramMap.put("permission_sync", "false");
+
+        assertEquals(0L, roleScriptWarnings(paramMap, Map.of("title", "backlog.title")));
+    }
+
+    /** Runs a crawl and counts the warnings asking for the {@code role} script. */
+    private long roleScriptWarnings(final DataStoreParams paramMap, final Map<String, String> scriptMap) {
+        final TestLogAppender log = TestLogAppender.attachTo(BacklogDataStore.class);
+        try {
+            dataStore.storeData(new DataConfig(), new TestIndexUpdateCallback(), paramMap, scriptMap, new HashMap<>());
+
+            return log.messagesAt(Level.WARN).stream().filter(m -> m.contains("role=backlog.roles")).count();
         } finally {
             log.detach();
         }
