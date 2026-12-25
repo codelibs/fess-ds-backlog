@@ -1,0 +1,7 @@
+title=backlog.title
+content=backlog.content
+url=backlog.url
+mimetype=backlog.mimetype
+created=backlog.created
+last_modified=backlog.updated
+role=backlog.roles
