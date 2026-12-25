@@ -1,4 +1,3 @@
 api_key=
 space_url=
-permission_sync=true
 default_permissions=

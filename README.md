@@ -83,7 +83,7 @@ space_url=https://example.backlog.com
 | `include_documents` | `true` | Index Documents (only in projects with Documents enabled). |
 | `include_attachments` | `true` | Download and index issue, Wiki and Document attachments. |
 | `include_shared_files` | `true` | Download and index shared files (only in projects with file sharing enabled). |
-| `permission_sync` | `true` | Give every document of a project one `{user}` role per project member (see **Permissions**). |
+| `permission_sync` | `true` | **Deprecated**, kept for compatibility with 15.9 and 15.10: a later release will remove it, and the script's `role=backlog.roles` line alone will decide. Give every document of a project one `{user}` role per project member (see **Permissions**). |
 | `default_permissions` | *(empty)* | Comma-separated `{user}name`, `{group}name` or `{role}name` permissions added to every document. |
 | `max_file_size` | `10485760` | Files larger than this many bytes are skipped (not indexed). |
 | `include_pattern` | *(empty)* | Regular expression `backlog.url` must match to be indexed. |
