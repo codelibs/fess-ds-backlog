@@ -24,6 +24,7 @@ import java.util.Map;
 import org.apache.logging.log4j.Level;
 import org.codelibs.core.exception.InterruptedRuntimeException;
 import org.codelibs.fess.entity.DataStoreParams;
+import org.codelibs.fess.exception.DataStoreException;
 import org.codelibs.fess.mylasta.direction.FessConfig;
 import org.codelibs.fess.opensearch.config.exentity.DataConfig;
 import org.codelibs.fess.util.ComponentUtil;
@@ -202,7 +203,7 @@ public class BacklogDataStoreTest extends BacklogDataStoreTestBase {
         final DataStoreParams paramMap = newParamMap();
         paramMap.put("project_keys", " other , MISSING");
 
-        crawl(paramMap);
+        crawlIncomplete(paramMap);
 
         assertEquals(0, server.getRequestCount("projects/PROJ/users"));
         assertEquals(1, server.getRequestCount("projects/OTHER/users"));
@@ -265,7 +266,7 @@ public class BacklogDataStoreTest extends BacklogDataStoreTestBase {
         final DataStoreParams paramMap = newParamMap();
         paramMap.put("max_retry_count", "0");
 
-        final List<Map<String, Object>> docs = crawl(paramMap);
+        final List<Map<String, Object>> docs = crawlIncomplete(paramMap);
 
         assertEquals(0, docs.size());
         assertEquals(1, recordedFailures.size());
@@ -466,7 +467,12 @@ public class BacklogDataStoreTest extends BacklogDataStoreTestBase {
         final TestLogAppender clientLog = TestLogAppender.attachTo(BacklogClient.class);
         try {
             final TestIndexUpdateCallback callback = new TestIndexUpdateCallback();
-            dataStore.storeData(new DataConfig(), callback, paramMap, scriptMap, new HashMap<>());
+            try {
+                dataStore.storeData(new DataConfig(), callback, paramMap, scriptMap, new HashMap<>());
+                fail("the attachment which could not be read must fail the crawl");
+            } catch (final DataStoreException e) {
+                assertFalse(containsInChain(e, API_KEY));
+            }
 
             assertEquals(1, callback.size());
             for (final Map<String, Object> doc : callback.getDataMaps()) {
@@ -512,7 +518,7 @@ public class BacklogDataStoreTest extends BacklogDataStoreTestBase {
         server.enqueue("projects/OPEN/users", BacklogApiMockServer.json("[" + userJson(1, "alice", null) + "]"));
         server.enqueue("issues", BacklogApiMockServer.json("[{\"id\":201,\"issueKey\":\"OPEN-1\",\"summary\":\"Other\"}]"));
 
-        final List<Map<String, Object>> docs = crawl(newParamMap());
+        final List<Map<String, Object>> docs = crawlIncomplete(newParamMap());
 
         assertEquals(1, docs.size());
         assertEquals("[OPEN-1] Other", docs.get(0).get("title"));
@@ -529,7 +535,7 @@ public class BacklogDataStoreTest extends BacklogDataStoreTestBase {
         server.enqueue("issues", BacklogApiMockServer.json("<html>maintenance</html>"));
         server.enqueue("issues", BacklogApiMockServer.json("[{\"id\":201,\"issueKey\":\"OPEN-1\",\"summary\":\"Other\"}]"));
 
-        final List<Map<String, Object>> docs = crawl(newParamMap());
+        final List<Map<String, Object>> docs = crawlIncomplete(newParamMap());
 
         assertEquals(1, docs.size());
         assertEquals(1, recordedFailures.size());
@@ -541,7 +547,7 @@ public class BacklogDataStoreTest extends BacklogDataStoreTestBase {
         enqueueProject(false, false, false);
         server.enqueue("issues", BacklogApiMockServer.json(""));
 
-        final List<Map<String, Object>> docs = crawl(newParamMap());
+        final List<Map<String, Object>> docs = crawlIncomplete(newParamMap());
 
         assertEquals(0, docs.size());
         assertEquals(1, recordedFailures.size());
@@ -554,7 +560,7 @@ public class BacklogDataStoreTest extends BacklogDataStoreTestBase {
         server.enqueue("issues", BacklogApiMockServer.json("[" + issueJson(1, "[]") + "]"));
         server.enqueue("issues/PROJ-1/comments", BacklogApiMockServer.json("<html>maintenance</html>"));
 
-        final List<Map<String, Object>> docs = crawl(newParamMap());
+        final List<Map<String, Object>> docs = crawlIncomplete(newParamMap());
 
         assertEquals(1, docs.size());
         assertEquals(1, recordedFailures.size());

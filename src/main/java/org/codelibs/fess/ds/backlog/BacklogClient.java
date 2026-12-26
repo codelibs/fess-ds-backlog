@@ -317,7 +317,7 @@ public class BacklogClient implements Closeable {
             if (lastId >= 0) {
                 query.put("minId", Long.toString(lastId));
             }
-            final JsonNode page = getJson(path, query, false, true);
+            final JsonNode page = getPage(path, query, false, lastId >= 0);
             boolean advanced = false;
             for (final JsonNode comment : page) {
                 final long id = comment.path("id").asLong(-1L);
@@ -416,7 +416,14 @@ public class BacklogClient implements Closeable {
      * @throws BacklogApiException for a non-2xx response or exhausted retries
      */
     public byte[] getFile(final String path, final long maxFileSize) {
-        return request(path, Map.of(), false, maxFileSize);
+        try {
+            return request(path, Map.of(), false, maxFileSize);
+        } catch (final BacklogApiException e) {
+            if (e.getStatus() >= 300 && e.getStatus() < 400) {
+                e.markRedirectedDownload();
+            }
+            throw e;
+        }
     }
 
     /**
@@ -470,7 +477,7 @@ public class BacklogClient implements Closeable {
             final Map<String, String> query = new LinkedHashMap<>(baseQuery);
             query.put("offset", Integer.toString(offset));
             query.put("count", Integer.toString(PAGE_SIZE));
-            final JsonNode page = getJson(path, query, search, true);
+            final JsonNode page = getPage(path, query, search, offset > 0);
             if (page.size() > 0 && page.get(0).equals(previousFirst)) {
                 // A server or proxy that ignores offset would otherwise be paged forever.
                 throw new BacklogApiException(path, 200, 0, "the same page was returned twice; offset is not honored", false);
@@ -496,6 +503,18 @@ public class BacklogClient implements Closeable {
      * shape would otherwise read as an empty list, so it becomes a non-fatal
      * {@link BacklogApiException} recorded per item like any other failed call.
      */
+    /** Fetches one page of a listing, marking an error on a later page as {@link BacklogApiException#markPartial() partial}. */
+    private JsonNode getPage(final String path, final Map<String, String> query, final boolean search, final boolean laterPage) {
+        try {
+            return getJson(path, query, search, true);
+        } catch (final BacklogApiException e) {
+            if (laterPage) {
+                e.markPartial();
+            }
+            throw e;
+        }
+    }
+
     private JsonNode getJson(final String path, final Map<String, String> query, final boolean search, final boolean array) {
         final byte[] body = request(path, query, search, -1L);
         final JsonNode root;

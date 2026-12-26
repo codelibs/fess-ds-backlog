@@ -75,7 +75,7 @@ space_url=https://example.backlog.com
 | --- | --- | --- |
 | `api_key` | *(required)* | The Backlog API key. Never copied into the script context or logged. |
 | `space_url` | *(required)* | The space URL, e.g. `https://example.backlog.com` (`*.backlog.com`, `*.backlog.jp` or `*.backlogtool.com`). `https` only, scheme and host only; a trailing slash is ignored. A missing, malformed or `http` value aborts the crawl. |
-| `project_keys` | *(empty)* | Comma-separated project keys to crawl, case-insensitive. Empty crawls every project the user can see. A key that is not visible logs a WARN. |
+| `project_keys` | *(empty)* | Comma-separated project keys to crawl, case-insensitive. Empty crawls every project the user can see. A key that is not visible fails the crawl; an archived project is skipped with a WARN unless `include_archived=true`. |
 | `include_archived` | `false` | Also crawl archived projects. |
 | `include_issues` | `true` | Index issues. |
 | `include_comments` | `true` | Fold issue comments into the issue document. |
@@ -223,25 +223,31 @@ expire. So, by default:
   that time the remaining members see duplicate results.
 
 To remove such documents when the crawl ends instead, add `keep_expires_docs=false` to the
-parameters of the crawl config. Fess then deletes every document of that config that the crawl did
-not re-index, which is also what happens to everything the crawl did not reach (see **Error
-handling**).
+parameters of the crawl config. Fess then deletes every document of that config that a completed
+crawl did not re-index (see **Error handling**).
 
 ## Error handling
 
-- **The crawl aborts only on HTTP 401 or Backlog error code 11 (AuthenticationError) or 12
-  (RequiredMFAError)**, and on a missing/malformed `api_key`/`space_url` or a failure to list the
-  projects. With `keep_expires_docs=false`, aborting is not free: Fess still deletes every
-  document of this data config that was not re-indexed before the abort.
+- **The crawl aborts at once on HTTP 401 or Backlog error code 11 (AuthenticationError) or 12
+  (RequiredMFAError)**, on a missing/malformed `api_key`/`space_url`, and on a failure to list the
+  projects.
 - HTTP 429: the request waits until `X-RateLimit-Reset` (at least 1 second and at most 120
   seconds, 60 seconds when the header is missing) and is retried. HTTP 5xx and connection failures: retried with exponential
   backoff (1 s, 2 s, 4 s, ... up to 60 s). After `max_retry_count` retries, the item fails.
-- Any other failure (403, 404, exhausted retries) is recorded for that one item and the crawl
-  continues.
-- **Content under a failure is not re-indexed.** With `keep_expires_docs=false`, Fess deletes the
-  documents of a data config that were not re-indexed in a crawl, so everything under a failed
-  listing, a skipped project or a feature skipped on a 403 is removed from the index at the end
-  of that crawl, and stays missing until a later crawl completes without that failure. By default
-  it stays searchable until it expires.
-- **A failed item does not fail the crawl job.** Check **Crawler > Failure URL** and
+- Any other failure is recorded for that one item and the crawl continues.
+- **A crawl which could not read some data fails at its end.** This covers exhausted retries, a
+  408 or an unexpected 400, a redirected API call, a response which cannot be parsed, any error on the second
+  or a later page of issues or comments (or of another paged listing), and any other error except the
+  ones below. `ignore_error` does not change this.
+- **An item the API key's user cannot access is skipped, and does not fail the crawl:** a 403, 404
+  or 423 on a project's members, a listing, an issue, a Wiki page or a file, and a project whose
+  members resolve to no search role. A redirected file download is recorded and skipped too. Fess treats the documents which an earlier crawl made for it like
+  those of removed content.
+- **A project named in `project_keys` must be readable.** The crawl fails when it is not visible to
+  the user, when its members cannot be fetched,
+  or when its issues, Wiki pages, Documents or top shared-file directory cannot be listed. A feature
+  skipped on a 403 does not count, and neither does an archived project left out by `include_archived`.
+- A failed crawl does not delete the documents it did not read; this needs Fess 15.11. Documents
+  with an expiry date still expire on that date.
+- **The scheduler job can still report success.** Check **Crawler > Failure URL** and
   `logs/fess-crawler.log` after a crawl.
