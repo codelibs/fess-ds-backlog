@@ -30,6 +30,7 @@ import org.codelibs.fess.crawler.filter.UrlFilter;
 import org.codelibs.fess.crawler.helper.MimeTypeHelper;
 import org.codelibs.fess.crawler.helper.impl.MimeTypeHelperImpl;
 import org.codelibs.fess.entity.DataStoreParams;
+import org.codelibs.fess.exception.DataStoreException;
 import org.codelibs.fess.helper.CrawlerStatsHelper;
 import org.codelibs.fess.helper.PermissionHelper;
 import org.codelibs.fess.helper.SystemHelper;
@@ -146,6 +147,18 @@ public abstract class BacklogDataStoreTestBase extends UnitDsTestCase {
     protected List<Map<String, Object>> crawl(final DataStoreParams paramMap, final Map<String, Object> defaultDataMap) {
         final TestIndexUpdateCallback callback = new TestIndexUpdateCallback();
         dataStore.storeData(new DataConfig(), callback, paramMap, scriptMap(), defaultDataMap);
+        return callback.getDataMaps();
+    }
+
+    /** Runs a crawl which cannot read some data, asserts that it fails, and returns the stored documents. */
+    protected List<Map<String, Object>> crawlIncomplete(final DataStoreParams paramMap) {
+        final TestIndexUpdateCallback callback = new TestIndexUpdateCallback();
+        try {
+            dataStore.storeData(new DataConfig(), callback, paramMap, scriptMap(), new HashMap<>());
+            fail("a crawl which could not read some data must fail");
+        } catch (final DataStoreException e) {
+            assertTrue(e.getMessage(), e.getMessage().startsWith("Some data could not be read from Backlog."));
+        }
         return callback.getDataMaps();
     }
 

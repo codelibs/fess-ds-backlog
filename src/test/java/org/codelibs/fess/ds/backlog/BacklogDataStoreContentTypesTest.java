@@ -228,7 +228,7 @@ public class BacklogDataStoreContentTypesTest extends BacklogDataStoreTestBase {
         server.enqueue("wikis/5", BacklogApiMockServer.json("<html>maintenance</html>"));
         server.enqueue("wikis/6", BacklogApiMockServer.json("{\"id\":6,\"name\":\"Next\",\"content\":\"ok\"}"));
 
-        final List<Map<String, Object>> docs = crawl(paramsWithoutIssues());
+        final List<Map<String, Object>> docs = crawlIncomplete(paramsWithoutIssues());
 
         assertEquals(1, docs.size());
         assertEquals(1, recordedFailures.size());
@@ -240,7 +240,7 @@ public class BacklogDataStoreContentTypesTest extends BacklogDataStoreTestBase {
         enqueueProject(true, false, false);
         server.enqueue("wikis", BacklogApiMockServer.json("<html>maintenance</html>"));
 
-        final List<Map<String, Object>> docs = crawl(paramsWithoutIssues());
+        final List<Map<String, Object>> docs = crawlIncomplete(paramsWithoutIssues());
 
         assertEquals(0, docs.size());
         assertEquals(1, recordedFailures.size());

@@ -23,10 +23,8 @@ package org.codelibs.fess.ds.backlog;
  * {@link #isFatal()} is {@code true} only for HTTP 401 and for Backlog error codes 11
  * (AuthenticationError) and 12 (RequiredMFAError): every further call would fail the same way.
  * A fatal exception propagates out of {@code BacklogDataStore#storeData} and aborts the crawl.
- * With {@code keep_expires_docs=false} in the handler parameters, {@code DataIndexHelper} still
- * runs {@code deleteOldDocs()} afterwards, so every document of this data config not re-indexed
- * in this run is deleted; by default those documents are kept until they expire. Everything
- * else, including exhausted retries, is not fatal and is recorded per item instead.
+ * Everything else, including exhausted retries, is recorded per item and the crawl goes on;
+ * unless the error is {@linkplain #isSkippable() skippable}, it still fails at its end.
  * </p>
  */
 public class BacklogApiException extends BacklogDataStoreException {
@@ -41,6 +39,12 @@ public class BacklogApiException extends BacklogDataStoreException {
 
     /** Whether this error should abort the whole crawl. */
     private final boolean fatal;
+
+    /** Whether the request was for a second or later page of a listing. */
+    private boolean partial;
+
+    /** Whether a file download was answered with a redirect. */
+    private boolean redirectedDownload;
 
     /**
      * Creates a new exception for a Backlog API error.
@@ -98,6 +102,33 @@ public class BacklogApiException extends BacklogDataStoreException {
      */
     public boolean isFatal() {
         return fatal;
+    }
+
+    /**
+     * Returns whether this error only says that the API key's user cannot read one item: no access
+     * ({@code 403}), not found ({@code 404}) or locked ({@code 423}), or that a file download was
+     * redirected, which is not followed. A crawl which skips such an
+     * item is still complete; any other error, and any error after the first page of a listing,
+     * leaves data unread.
+     *
+     * @return true if the item can be skipped without failing the crawl
+     */
+    public boolean isSkippable() {
+        return !fatal && !partial && (redirectedDownload || status == 403 || status == 404 || status == 423);
+    }
+
+    /**
+     * Marks this error as raised after the first page of a listing.
+     */
+    void markPartial() {
+        partial = true;
+    }
+
+    /**
+     * Marks this error as a redirected file download.
+     */
+    void markRedirectedDownload() {
+        redirectedDownload = true;
     }
 
 }

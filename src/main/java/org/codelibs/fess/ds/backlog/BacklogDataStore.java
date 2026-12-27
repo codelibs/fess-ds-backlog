@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -47,6 +48,7 @@ import org.codelibs.fess.ds.AbstractDataStore;
 import org.codelibs.fess.ds.callback.IndexUpdateCallback;
 import org.codelibs.fess.entity.DataStoreParams;
 import org.codelibs.fess.exception.DataStoreCrawlingException;
+import org.codelibs.fess.exception.DataStoreException;
 import org.codelibs.fess.helper.CrawlerStatsHelper;
 import org.codelibs.fess.helper.CrawlerStatsHelper.StatsAction;
 import org.codelibs.fess.helper.CrawlerStatsHelper.StatsKeyObject;
@@ -67,8 +69,12 @@ import com.fasterxml.jackson.databind.JsonNode;
  * Every run is a full crawl. Documents gone from Backlog are removed by Fess core, not by this
  * class: by default when they expire ({@code day.for.cleanup}, 3 days), or at the end of the
  * crawl when the data config sets {@code keep_expires_docs=false}. A fatal {@link
- * BacklogApiException} (401, error code 11/12) aborts the crawl;
+ * BacklogApiException} (401, error code 11/12) or a failure to list the projects aborts the crawl;
  * every other failure is recorded per item via {@link FailureUrlService} and the crawl continues.
+ * If such a failure left data unread -- it is not {@linkplain BacklogApiException#isSkippable()
+ * skippable}, or it concerns a project named in {@code project_keys} -- {@link #storeData} throws a
+ * {@link DataStoreException} at the end of the crawl, so that Fess does not take the documents it
+ * did not read for removed ones.
  * A project whose member roles cannot be resolved is skipped entirely (fail-closed).
  * </p>
  */
@@ -221,7 +227,8 @@ public class BacklogDataStore extends AbstractDataStore {
     private record Crawl(DataConfig dataConfig, IndexUpdateCallback callback, DataStoreParams paramMap, Map<String, String> scriptMap,
             Map<String, Object> defaultDataMap, String scriptType, BacklogClient client, UrlFilter urlFilter, String spaceUrl,
             boolean includeIssues, boolean includeComments, boolean includeWikis, boolean includeDocuments, boolean includeAttachments,
-            boolean includeSharedFiles, boolean permissionSync, long maxFileSize, boolean ignoreError) {
+            boolean includeSharedFiles, boolean permissionSync, long maxFileSize, boolean ignoreError, boolean configuredProjects,
+            AtomicBoolean incomplete) {
     }
 
     /** One project being crawled: its identity, the roles every one of its documents gets, and the features a 403 disabled. */
@@ -235,20 +242,23 @@ public class BacklogDataStore extends AbstractDataStore {
     @Override
     protected void storeData(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams paramMap,
             final Map<String, String> scriptMap, final Map<String, Object> defaultDataMap) {
+        final Set<String> projectKeys = getProjectKeys(paramMap);
+        // set when data was not read; its failure URL is already recorded
+        final AtomicBoolean incomplete = new AtomicBoolean();
         try (final BacklogClient client = new BacklogClient(paramMap)) {
             final Crawl crawl = new Crawl(dataConfig, callback, paramMap, scriptMap, defaultDataMap, getScriptType(paramMap), client,
                     getUrlFilter(paramMap), client.getSpaceUrl(), getBooleanParam(paramMap, INCLUDE_ISSUES_PARAM, true),
                     getBooleanParam(paramMap, INCLUDE_COMMENTS_PARAM, true), getBooleanParam(paramMap, INCLUDE_WIKIS_PARAM, true),
                     getBooleanParam(paramMap, INCLUDE_DOCUMENTS_PARAM, true), getBooleanParam(paramMap, INCLUDE_ATTACHMENTS_PARAM, true),
                     getBooleanParam(paramMap, INCLUDE_SHARED_FILES_PARAM, true), getBooleanParam(paramMap, PERMISSION_SYNC_PARAM, true),
-                    getMaxFileSize(paramMap), getBooleanParam(paramMap, IGNORE_ERROR_PARAM, true));
+                    getMaxFileSize(paramMap), getBooleanParam(paramMap, IGNORE_ERROR_PARAM, true), !projectKeys.isEmpty(), incomplete);
             if (crawl.permissionSync()) {
                 warnIfRolesNotEffective(paramMap, scriptMap, defaultDataMap);
             }
-            final Set<String> projectKeys = getProjectKeys(paramMap);
+            final boolean includeArchived = getBooleanParam(paramMap, INCLUDE_ARCHIVED_PARAM, false);
             final Set<String> seenKeys = new HashSet<>();
             // A failure to list projects propagates: there is nothing smaller to skip.
-            for (final JsonNode project : client.getProjects(getBooleanParam(paramMap, INCLUDE_ARCHIVED_PARAM, false))) {
+            for (final JsonNode project : client.getProjects(includeArchived)) {
                 checkAlive();
                 final String key = project.path("projectKey").asText("");
                 if (!projectKeys.isEmpty() && !projectKeys.contains(key.toUpperCase(Locale.ROOT))) {
@@ -257,13 +267,40 @@ public class BacklogDataStore extends AbstractDataStore {
                 seenKeys.add(key.toUpperCase(Locale.ROOT));
                 crawlProject(crawl, project);
             }
-            for (final String key : projectKeys) {
-                if (!seenKeys.contains(key)) {
-                    logger.warn("Backlog project {} in {} is not visible to the API key's user; skipped.", key, PROJECT_KEYS_PARAM);
-                }
-            }
+            checkProjectKeys(crawl, projectKeys, seenKeys, includeArchived);
         } catch (final CrawlStoppedException e) {
             logger.info("The Backlog crawl was stopped before it finished.");
+        }
+
+        // Fess keeps the documents of the previous crawls only when storeData does not return normally.
+        if (incomplete.get()) {
+            throw new DataStoreException("Some data could not be read from Backlog. See the failure URLs of this data config.");
+        }
+    }
+
+    /**
+     * Fails the crawl for a key in {@code project_keys} which the user cannot see. A project which
+     * is only left out because it is archived is skipped with a WARN.
+     */
+    private void checkProjectKeys(final Crawl crawl, final Set<String> projectKeys, final Set<String> seenKeys,
+            final boolean includeArchived) {
+        final Set<String> missingKeys = new LinkedHashSet<>(projectKeys);
+        missingKeys.removeAll(seenKeys);
+        if (missingKeys.isEmpty()) {
+            return;
+        }
+        if (!includeArchived) {
+            for (final JsonNode project : crawl.client().getProjects(true)) {
+                final String key = project.path("projectKey").asText("").toUpperCase(Locale.ROOT);
+                if (missingKeys.remove(key)) {
+                    logger.warn("Backlog project {} is archived and {} is false; skipped.", key, INCLUDE_ARCHIVED_PARAM);
+                }
+            }
+        }
+        for (final String key : missingKeys) {
+            skipProject(crawl, key, crawl.spaceUrl() + "/projects/" + key,
+                    "it is in " + PROJECT_KEYS_PARAM + " but not visible to the API key's user", null);
+            crawl.incomplete().set(true);
         }
     }
 
@@ -310,6 +347,9 @@ public class BacklogDataStore extends AbstractDataStore {
                 throw e;
             }
             skipProject(crawl, key, projectUrl, "its members could not be fetched: " + e.getMessage(), e);
+            if (!e.isSkippable() || crawl.configuredProjects()) {
+                crawl.incomplete().set(true);
+            }
             return;
         }
         if (roles == null) {
@@ -325,13 +365,13 @@ public class BacklogDataStore extends AbstractDataStore {
         }
         logger.info("Crawling Backlog project {}.", key);
         if (crawl.includeIssues()) {
-            runListing(crawl, project, "issues", null, () -> crawl.client().listIssues(project.id(), issue -> {
+            runListing(crawl, project, "issues", null, true, () -> crawl.client().listIssues(project.id(), issue -> {
                 checkAlive();
                 crawlIssue(crawl, project, issue);
             }));
         }
         if (crawl.includeWikis() && projectNode.path("useWiki").asBoolean(false)) {
-            runListing(crawl, project, "wikis", null, () -> {
+            runListing(crawl, project, "wikis", null, true, () -> {
                 for (final JsonNode wiki : crawl.client().getWikis(key)) {
                     checkAlive();
                     crawlWiki(crawl, project, wiki);
@@ -339,7 +379,7 @@ public class BacklogDataStore extends AbstractDataStore {
             });
         }
         if (crawl.includeDocuments() && projectNode.path("useDocument").asBoolean(false)) {
-            runListing(crawl, project, "documents", null, () -> crawl.client().listDocuments(project.id(), document -> {
+            runListing(crawl, project, "documents", null, true, () -> crawl.client().listDocuments(project.id(), document -> {
                 checkAlive();
                 crawlDocument(crawl, project, document);
             }));
@@ -420,9 +460,11 @@ public class BacklogDataStore extends AbstractDataStore {
     /**
      * Runs one listing (issues, Wiki pages, Documents, a shared-file directory). A fatal failure
      * propagates; a 403 with {@code featureOn403} set disables that feature for the project with
-     * a single WARN; any other failure is recorded against the project URL.
+     * a single WARN; any other failure is recorded against the project URL. {@code topLevel} is
+     * set for a listing the project starts with: such a listing of a project in
+     * {@code project_keys} must be readable.
      */
-    private void runListing(final Crawl crawl, final Project project, final String what, final String featureOn403,
+    private void runListing(final Crawl crawl, final Project project, final String what, final String featureOn403, final boolean topLevel,
             final Runnable listing) {
         try {
             listing.run();
@@ -430,13 +472,16 @@ public class BacklogDataStore extends AbstractDataStore {
             if (e.isFatal()) {
                 throw e;
             }
-            if (featureOn403 != null && e.getStatus() == 403) {
+            if (featureOn403 != null && e.getStatus() == 403 && e.isSkippable()) {
                 disableFeature(project, featureOn403, e);
                 return;
             }
             logger.warn("Failed to list Backlog {} of project {}: {}", what, project.key(), e.getMessage());
             ComponentUtil.getComponent(FailureUrlService.class)
                     .store(crawl.dataConfig(), e.getClass().getCanonicalName(), project.url(), e);
+            if (!e.isSkippable() || topLevel && crawl.configuredProjects()) {
+                crawl.incomplete().set(true);
+            }
         }
     }
 
@@ -489,7 +534,7 @@ public class BacklogDataStore extends AbstractDataStore {
 
     /**
      * Fetches every comment of an issue as text. A non-fatal failure is warned and recorded, and
-     * the issue is still indexed without comments.
+     * the issue is still indexed without the comments which were not read.
      */
     private String fetchComments(final Crawl crawl, final String issueKey, final String issueUrl) {
         final List<String> comments = new ArrayList<>();
@@ -506,6 +551,9 @@ public class BacklogDataStore extends AbstractDataStore {
             }
             logger.warn("Failed to get comments of Backlog issue {}: {}", issueKey, e.getMessage());
             ComponentUtil.getComponent(FailureUrlService.class).store(crawl.dataConfig(), e.getClass().getCanonicalName(), issueUrl, e);
+            if (!e.isSkippable()) {
+                crawl.incomplete().set(true);
+            }
         }
         return String.join("\n\n", comments);
     }
@@ -582,7 +630,7 @@ public class BacklogDataStore extends AbstractDataStore {
         while (!directories.isEmpty() && !project.disabledFeatures().contains(FEATURE_SHARED_FILES)) {
             checkAlive();
             final String directory = directories.poll();
-            runListing(crawl, project, "shared files in " + directory, FEATURE_SHARED_FILES,
+            runListing(crawl, project, "shared files in " + directory, FEATURE_SHARED_FILES, "/".equals(directory),
                     () -> crawl.client().listSharedFiles(project.key(), directory, entry -> {
                         checkAlive();
                         final String name = text(entry, "name");
@@ -709,6 +757,9 @@ public class BacklogDataStore extends AbstractDataStore {
             logger.warn("Failed to crawl {}: {}", url, e.getMessage());
             ComponentUtil.getComponent(FailureUrlService.class).store(crawl.dataConfig(), e.getClass().getCanonicalName(), url, e);
             crawlerStatsHelper.record(statsKey, StatsAction.ACCESS_EXCEPTION);
+            if (!e.isSkippable()) {
+                crawl.incomplete().set(true);
+            }
         } catch (final CrawlingAccessException e) {
             recordAccessFailure(crawl.dataConfig(), statsKey, url, e, crawlerStatsHelper);
         } catch (final Exception e) {
